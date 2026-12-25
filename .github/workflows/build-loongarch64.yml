@@ -1,0 +1,165 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# Build the loongarch64 ROCm development images and publish them to GHCR.
+
+name: Build loongarch64 images
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "dev/Dockerfile-*loongarch64*"
+      - "dockerfiles/**"
+      - "dev/Dockerfile-anolis-23-complete"
+      - ".github/workflows/build-loongarch64.yml"
+  pull_request:
+    paths:
+      - "dev/Dockerfile-*loongarch64*"
+      - "dockerfiles/**"
+      - "dev/Dockerfile-anolis-23-complete"
+      - ".github/workflows/build-loongarch64.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ROCm package version"
+        type: string
+        default: "10.0.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/loong64/rocm
+  VERSION: ${{ inputs.version || '10.0.0' }}
+
+jobs:
+  build:
+    name: ${{ matrix.image }} (${{ matrix.dockerfile }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Dockerfile-manylinux_2_38_loongarch64
+            image: dev-manylinux_2_38_loongarch64
+            tag_suffix: ""
+            latest: true
+          - dockerfile: Dockerfile-anolis-23-complete
+            image: dev-anolis-23
+            tag_suffix: "-complete"
+            latest: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: loong64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate tags
+        id: tags
+        env:
+          IMAGE: ${{ matrix.image }}
+          TAG_SUFFIX: ${{ matrix.tag_suffix }}
+          PUBLISH_LATEST: ${{ matrix.latest }}
+        run: |
+          set -euo pipefail
+          ref="${IMAGE_PREFIX}/${IMAGE}"
+          tags="${ref}:${VERSION}${TAG_SUFFIX}"
+          echo "major_minor=$(printf '%s' "${VERSION}" | grep -oE '^[0-9]+\.[0-9]+')" >> "${GITHUB_OUTPUT}"
+          if [[ "${PUBLISH_LATEST}" == "true" && "${GITHUB_REF}" == "refs/heads/master" ]]; then
+            tags+=$'\n'"${ref}:latest${TAG_SUFFIX}"
+          fi
+          {
+            echo "tags<<TAGS_EOF"
+            echo "${tags}"
+            echo "TAGS_EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: dev
+          file: dev/${{ matrix.dockerfile }}
+          platforms: linux/loong64
+          build-args: |
+            ROCM_VERSION=${{ steps.tags.outputs.major_minor }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}
+
+  build-rocm-runtime:
+    name: dev-ubuntu-26.04 (rocm_runtime.Dockerfile)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          platforms: loong64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate tags
+        id: tags
+        run: |
+          set -euo pipefail
+          ref="${IMAGE_PREFIX}/dev-ubuntu-26.04"
+          tags="${ref}:${VERSION}-full"
+          if [[ "${GITHUB_REF}" == "refs/heads/master" ]]; then
+            tags+=$'\n'"${ref}:latest"
+          fi
+          {
+            echo "tags<<TAGS_EOF"
+            echo "${tags}"
+            echo "TAGS_EOF"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: dockerfiles
+          file: dockerfiles/rocm_runtime.Dockerfile
+          platforms: linux/loong64
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            AMDGPU_FAMILY=multi-arch
+            RELEASE_TYPE=stable
+            INSTALL_METHOD=packages
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}

@@ -1,0 +1,12 @@
+FROM ghcr.io/loong64/manylinux_2_38_loongarch64
+LABEL maintainer=dl.mlsedevops@amd.com
+
+#NOTE: manylinux image already has devtoolset installed
+
+ARG ROCM_VERSION=10.0
+
+# Install the ROCm rpms
+RUN yum clean all
+RUN echo -e "[ROCm]\nname=ROCm\nbaseurl=https://amd.loong64.com/stable/rocm/core/packages/rhel8/loongarch64\nenabled=1\ngpgcheck=0\npriority=50" >> /etc/yum.repos.d/rocm.repo
+
+RUN yum install -y amdrocm-core-devel${ROCM_VERSION}
